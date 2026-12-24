@@ -1873,7 +1873,7 @@ from this table). Rules that apply to every row:
 | missing_input / provide_input | scope: `Scope` field == scope | free_text: turn ended |
 | missing_input / pick_intent (studio-only) | — | immediately at `resolve()` once the read-back is ok; the card retires when `active-intent == intent_dir` on the next scan |
 | run / resume | any stage row state changed, or `Current Stage` changed, or new MOVEMENT_EVENTS row, after delivering_at AND turn ended | turn ended with none of the above (e.g. engine emitted `ask`/`done`/`parked` → also refreshes cards) |
-| prepare_commit | — | turn ended |
+| prepare_commit | — | turn ended: `commit_made` when Git's newest commit is newer than the request, else `turn_ended_no_commit` (or `turn_stopped_on_error`). Offered only on a finished record, which AI-DLC's prompt hook stands outside (`hookStandsOutside`: `Completed`/`Archived`, no `HUMAN_TURN`), so presence is not required there and the resolution carries `presence_unrecorded: true`; on any other record presence applies as for every human-lane action |
 | force_stop (host_control) | — | delivery report `delivered` (host `{ok:true}` or `{ok:true, info:"not running"|"stop already in progress"}`) → `Delivered` (turn started at the ack); resolves when the slot reports `running == False` and `stop_state == "idle"`; on resolution `SessionBinder.set_interrupted(now)` + Activity `intent.force_stop` |
 | studio-only decisions | — | immediately at `resolve()` (they never enter `Delivering`) |
 
