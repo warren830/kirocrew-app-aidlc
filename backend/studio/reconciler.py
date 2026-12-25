@@ -144,6 +144,8 @@ _TURN_OUTCOME = {True: ("no_transition", "turn_ended"), False: ("pending", "turn
 #: Pending reasons that mean "a human must look", not "wait longer". They double as the finding codes: why a
 #: resolution was refused is exactly what the recovery card has to say.
 _ANOMALY_REASONS = ("human_presence_anomaly", "cursor_moved")
+#: The record states AI-DLC's prompt hook stands outside (``hookStandsOutside``): it records no human turn there.
+_FINISHED_STATUSES = frozenset({"completed", "archived"})
 #: Transcript roles a prompt into the conversation can carry: a person's message (sent, or waiting behind a turn),
 #: and the prompts KiroCrew writes itself, which AI-DLC's hook records as ``HUMAN_TURN`` all the same.
 _PROMPT_ROLES = ("user", "queued", "inject", "subagent")
@@ -1115,6 +1117,13 @@ class Reconciler:
         # settles on its own contract, saying why.
         unrecordable = (presence.get("hooks_silent") is True and decision in ("run", "resume")
                         and row.outcome == "state_changed")
+        # A commit request is offered only once AI-DLC records the workflow complete (`handlers.intents.prepare_commit`),
+        # and AI-DLC's prompt hook stands outside a finished record by design (`hookStandsOutside` in aidlc-lib.ts:
+        # Completed or Archived): it bumps the turn counter but mints no HUMAN_TURN and leaves the human marker alone.
+        # The request carries no AI-DLC authority either, Git being its only evidence. Presence would strand every one
+        # in ReconciliationRequired, so on a finished record it settles on its own contract, saying why.
+        finished = str(_attr(_attr(snap, "state"), "status") or "").strip().lower() in _FINISHED_STATUSES
+        unrecordable = unrecordable or (decision == "prepare_commit" and finished)
         if unrecordable:
             evidence["presence_unrecorded"] = True
         # A presence anomaly once found is the person's to judge, and they close it with `acknowledge`: later turns can

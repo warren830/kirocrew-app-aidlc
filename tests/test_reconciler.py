@@ -1117,6 +1117,73 @@ def test_prepare_commit_says_whether_the_conversation_made_a_commit(svc, scene, 
     assert (rec.resolution["evidence"]["new_commit"] or {}).get("sha") == ("3223c4e5ee61" if reason == "commit_made" else None)
 
 
+def _set_status(root: Path, status: str) -> None:
+    (_record(root) / "aidlc-state.md").write_text(F.state_text(marks={GATE_STAGE: "x"}, fields={"Status": status}))
+
+
+def _hook_stood_outside(root: Path) -> None:
+    """AI-DLC's prompt hook on a finished record: it bumps the turn counter before anything else, then stands outside
+    the record (``hookStandsOutside``), so no ``HUMAN_TURN`` and no human marker."""
+    counter = root / "aidlc" / ".aidlc-turn-counter"
+    current = int(counter.read_text().strip() or 0) if counter.exists() else 0
+    counter.write_text(f"{current + 1}\n")
+
+
+def _commits(svc, studio, monkeypatch, at: str | None) -> None:
+    commits = [] if at is None else [studio.git_observer.GitCommit("3223c4e5ee61", at, "Add the converter")]
+    monkeypatch.setattr(svc, "git", type("Git", (), {"recent_commits": lambda self, repo, paths, limit=10: commits})())
+
+
+@pytest.mark.parametrize("status", ["Completed", "Archived"])
+@pytest.mark.parametrize("at,reason", [("2099-01-01T00:00:00Z", "commit_made"), (None, "turn_ended_no_commit")])
+def test_a_commit_request_on_finished_work_settles_without_a_human_turn(svc, scene, fake_host, studio, monkeypatch, C,
+                                                                         status, at, reason):
+    """Studio offers Prepare commit only once AI-DLC records the work complete, and AI-DLC's prompt hook records no
+    human turn on a finished record. Held to presence, every commit request ended in ReconciliationRequired with a
+    recovery card that came back after each acknowledgement. It settles on its Git contract instead."""
+    _commits(svc, studio, monkeypatch, at)
+    _set_status(scene.root, status)
+    action_id = scene.make(status="Delivered", action_type="prepare_commit", decision="prepare_commit",
+                           wire_text=C.WIRE_PREPARE_COMMIT)
+    _hook_stood_outside(scene.root)
+    finish_turn(fake_host, scene.slot_key, wire_text=C.WIRE_PREPARE_COMMIT)
+    tick(svc)
+    rec = asyncio.run(svc.actions.get(action_id))
+    assert rec.status == "ResolvedNoTransition" and rec.resolution["reason"] == reason
+    assert "human_presence_anomaly" not in finding_codes(svc, action_id)
+    assert rec.resolution["evidence"]["presence_unrecorded"] is True
+
+
+def test_a_commit_request_held_for_presence_on_finished_work_settles_on_the_next_tick(svc, scene, fake_host, studio,
+                                                                                      monkeypatch, C):
+    """A row an earlier Studio already held for the missing human turn is not stranded behind the old finding."""
+    _commits(svc, studio, monkeypatch, "2099-01-01T00:00:00Z")
+    _set_status(scene.root, "Completed")
+    action_id = scene.make(status="ReconciliationRequired", action_type="prepare_commit", decision="prepare_commit",
+                           wire_text=C.WIRE_PREPARE_COMMIT, evidence_extra={
+                               "delivery_confirmed": True,
+                               "findings": [{"code": "human_presence_anomaly", "params": {"human_turn_delta": 0}}]})
+    _hook_stood_outside(scene.root)
+    finish_turn(fake_host, scene.slot_key, wire_text=C.WIRE_PREPARE_COMMIT)
+    tick(svc)
+    rec = asyncio.run(svc.actions.get(action_id))
+    assert rec.status == "ResolvedNoTransition" and rec.resolution["reason"] == "commit_made"
+
+
+def test_a_commit_request_on_running_work_still_needs_a_human_turn(svc, scene, fake_host, studio, monkeypatch, C):
+    """The carve-out is the finished record's alone: where the hook does record turns, a missing one stays an
+    anomaly."""
+    _commits(svc, studio, monkeypatch, "2099-01-01T00:00:00Z")
+    _set_status(scene.root, "Running")
+    action_id = scene.make(status="Delivered", action_type="prepare_commit", decision="prepare_commit",
+                           wire_text=C.WIRE_PREPARE_COMMIT)
+    _hook_stood_outside(scene.root)
+    finish_turn(fake_host, scene.slot_key, wire_text=C.WIRE_PREPARE_COMMIT)
+    tick(svc)
+    assert status_of(svc, action_id) == "ReconciliationRequired"
+    assert "human_presence_anomaly" in finding_codes(svc, action_id)
+
+
 def _force_stop(scene) -> str:
     return scene.make(status="Delivered", action_type="force_stop", decision="force_stop", risk_class="host_control",
                       stage=None, wire_text=None, presence=False)
